@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: meet-scheduler-lite
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: ADMIN_TOKEN
+        generateValue: true

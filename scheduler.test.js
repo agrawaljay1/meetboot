@@ -1,0 +1,11 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {validateSchedule,executeSchedule} from './scheduler.js';
+const base=Date.parse('2027-01-05T10:00:00+05:30');
+const raw={meetingUrl:'https://meet.google.com/abc-defg-hij',botName:'Schedule Assistant Bot',actions:[{type:'JOIN',at:'2027-01-05T10:01:00+05:30'},{type:'SEND_MESSAGE',at:'2027-01-05T10:02:00+05:30',message:'Hello'},{type:'PLAY_AUDIO',at:'2027-01-05T10:03:00+05:30',file:'intro.wav'},{type:'LEAVE',at:'2027-01-05T10:04:00+05:30'}]};
+test('valid schedule and IST conversion',()=>{const s=validateSchedule(raw,base);assert.equal(s.actions[0].at,base+60000)});
+test('reject other origins and malicious audio path',()=>{assert.throws(()=>validateSchedule({...raw,meetingUrl:'https://example.org/abc-defg-hij'},base));const s=structuredClone(raw);s.actions[2].file='../evil.wav';assert.throws(()=>validateSchedule(s,base))});
+test('reject past join or wrong order',()=>{assert.throws(()=>validateSchedule(raw,base+60000));const s=structuredClone(raw);s.actions.reverse();assert.throws(()=>validateSchedule(s,base))});
+test('runs all four actions in order and closes',async()=>{let time=base;const calls=[];const fake={join:async()=>calls.push('join'),send:async m=>calls.push(m),play:async f=>calls.push(f),leave:async()=>calls.push('leave'),close:async()=>calls.push('close')};const result=await executeSchedule(validateSchedule(raw,base),fake,()=>{},{now:()=>time,sleep:async ms=>{time+=ms}});assert.equal(result,'completed');assert.deepEqual(calls,['join','Hello','intro.wav','leave','close'])});
+test('late join does not start a bot',async()=>{const s=validateSchedule(raw,base);let closed=false;await assert.rejects(executeSchedule(s,{join:async()=>assert.fail(),close:async()=>{closed=true}},()=>{},{now:()=>base+130000,sleep:async()=>{}}));assert.ok(closed)});
+test('failed audio still leaves',async()=>{let time=base;let left=false;const result=await executeSchedule(validateSchedule(raw,base),{join:async()=>{},send:async()=>{},play:async()=>{throw Error('test')},leave:async()=>{left=true},close:async()=>{}},()=>{},{now:()=>time,sleep:async ms=>{time+=ms}});assert.equal(result,'completed_with_errors');assert.ok(left)});
