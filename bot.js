@@ -1,102 +1,557 @@
-import {spawn} from 'node:child_process';
-import {join} from 'node:path';
-import {mkdtemp,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {startMedia} from './media.js';
 
-function cmd(command,args,timeout=60000,env=process.env) {
-  return new Promise((resolve,reject)=>{
-    const p=spawn(command,args,{env,stdio:['ignore','ignore','pipe']});
-    let err=''; let timed=false;
-    p.stderr.on('data',v=>{err=(err+v).slice(-1500)});
-    const t=setTimeout(()=>{timed=true;p.kill('SIGKILL')},timeout);
-    p.once('error',e=>{clearTimeout(t);reject(e)});
-    p.once('close',code=>{clearTimeout(t);code===0&&!timed?resolve():reject(Error(command+' '+(timed?'timed out':err||'failed')))});
+import { spawn } from 'node:child_process';
+import { join } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { startMedia } from './media.js';
+
+function cmd(command, args, timeout = 60000, env = process.env) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(command, args, {
+      env,
+      stdio: ['ignore', 'ignore', 'pipe']
+    });
+
+    let err = '';
+    let timed = false;
+
+    p.stderr.on('data', v => {
+      err = (err + v).slice(-1500);
+    });
+
+    const t = setTimeout(() => {
+      timed = true;
+      p.kill('SIGKILL');
+    }, timeout);
+
+    p.once('error', e => {
+      clearTimeout(t);
+      reject(e);
+    });
+
+    p.once('close', code => {
+      clearTimeout(t);
+
+      code === 0 && !timed
+        ? resolve()
+        : reject(Error(
+            command + ' ' +
+            (timed ? 'timed out' : err || 'failed')
+          ));
+    });
   });
 }
+
+// Detect microphone and camera state.
+export function mediaControlState(kind, attrs) {
+  const name = kind === 'microphone'
+    ? '(?:microphone|mic)'
+    : '(?:camera|video)';
+
+  const label = [
+    attrs.label,
+    attrs.tooltip,
+    attrs.tooltipText,
+    attrs.title
+  ].filter(Boolean).join(' | ').toLowerCase();
+
+  if (!new RegExp('\\b' + name + '\\b').test(label)) {
+    return null;
+  }
+
+  const states = [];
+
+  if (new RegExp(
+    'turn\\s+(?:your\\s+)?' + name +
+    '\\s+off|turn\\s+off\\s+(?:your\\s+)?' + name +
+    '|disable\\s+(?:your\\s+)?' + name
+  ).test(label)) {
+    states.push(true);
+  }
+
+  if (new RegExp(
+    'turn\\s+(?:your\\s+)?' + name +
+    '\\s+on|turn\\s+on\\s+(?:your\\s+)?' + name +
+    '|enable\\s+(?:your\\s+)?' + name
+  ).test(label)) {
+    states.push(false);
+  }
+
+  if (kind === 'microphone') {
+    if (
+      /(?:^|[|:]\s*)mute\s+(?:your\s+)?(?:microphone|mic)(?:\b|$)/.test(label) ||
+      /\b(?:microphone|mic)\s+(?:is\s+)?unmuted\b/.test(label)
+    ) {
+      states.push(true);
+    }
+
+    if (
+      /\bunmute\s+(?:your\s+)?(?:microphone|mic)\b/.test(label) ||
+      /\b(?:microphone|mic)\s+(?:is\s+)?muted\b/.test(label)
+    ) {
+      states.push(false);
+    }
+  }
+
+  if (
+    new RegExp('\\b' + name + '\\s+(?:is\\s+)?off\\b').test(label) &&
+    !new RegExp('turn\\s+(?:your\\s+)?' + name + '\\s+off').test(label)
+  ) {
+    states.push(false);
+  }
+
+  if (
+    new RegExp('\\b' + name + '\\s+(?:is\\s+)?on\\b').test(label) &&
+    !new RegExp('turn\\s+(?:your\\s+)?' + name + '\\s+on').test(label)
+  ) {
+    states.push(true);
+  }
+
+  if (attrs.muted === 'true') states.push(false);
+  if (attrs.muted === 'false') states.push(true);
+
+  return states.length &&
+    states.every(x => x === states[0])
+      ? states[0]
+      : null;
+}
+
 export class MeetBot {
-  constructor(audioDir,signal) { this.audioDir=audioDir; this.signal=signal; }
-  async visible(locator) { return await locator.first().isVisible().catch(()=>false); }
-  async toggle(kind,on) {
-    const desired=on?'off':'on'; // button announces the next action
-    const opposite=on?'on':'off';
-    const button=(word)=>this.page.getByRole('button',{name:new RegExp('Turn '+word+' '+kind,'i')}).first();
-    if(await this.visible(button(desired))) return;
-    if(await this.visible(button(opposite))) {
-      await button(opposite).click({timeout:5000});
-      await button(desired).waitFor({state:'visible',timeout:5000});
-      return;
-    }
-    throw Error('Cannot confirm '+kind+' state; Meet UI may have changed');
+
+  constructor(audioDir, signal) {
+    this.audioDir = audioDir;
+    this.signal = signal;
   }
+
+  async visible(locator) {
+    return await locator.first()
+      .isVisible()
+      .catch(() => false);
+  }
+
+  async mediaButtons(kind) {
+    const re = kind === 'microphone'
+      ? /microphone|\bmic\b/i
+      : /camera|\bvideo\b/i;
+
+    const list = this.page
+      .getByRole('button', { name: re })
+      .or(this.page.locator(
+        'button[data-tooltip],' +
+        '[role="button"][data-tooltip],' +
+        'button[data-is-muted],' +
+        '[role="button"][data-is-muted],' +
+        'button[data-tooltip-text],' +
+        '[role="button"][data-tooltip-text]'
+      ));
+
+    const matches = [];
+    const n = Math.min(await list.count(), 100);
+
+    for (let i = 0; i < n; i++) {
+      const button = list.nth(i);
+
+      if (!await button.isVisible().catch(() => false)) {
+        continue;
+      }
+
+      const attrs = await button.evaluate(el => ({
+        label: el.getAttribute('aria-label'),
+        tooltip: el.getAttribute('data-tooltip'),
+        tooltipText: el.getAttribute('data-tooltip-text'),
+        title: el.getAttribute('title'),
+        muted: el.getAttribute('data-is-muted')
+      })).catch(() => null);
+
+      if (!attrs) continue;
+
+      const state = mediaControlState(kind, attrs);
+
+      if (state !== null) {
+        matches.push({ button, state });
+      }
+    }
+
+    return matches;
+  }
+
+  async noCamera() {
+    return await this.page.evaluate(async () => {
+      try {
+        return !(await navigator.mediaDevices.enumerateDevices())
+          .some(d => d.kind === 'videoinput');
+      } catch {
+        return false;
+      }
+    }).catch(() => false);
+  }
+
+  async toggle(kind, on) {
+    const deadline = Date.now() + 10000;
+    let clicked = false;
+
+    while (Date.now() < deadline) {
+      if (this.signal?.aborted) {
+        throw Error('Cancelled');
+      }
+
+      const matches = await this.mediaButtons(kind);
+
+      if (matches.length === 1) {
+        if (matches[0].state === on) return;
+
+        if (
+          !clicked &&
+          await matches[0].button.isEnabled().catch(() => false)
+        ) {
+          await matches[0].button.click({ timeout: 5000 });
+          clicked = true;
+        }
+      } else if (
+        kind === 'camera' &&
+        !on &&
+        matches.length === 0 &&
+        await this.noCamera()
+      ) {
+        return;
+      }
+
+      await this.page.waitForTimeout(300);
+    }
+
+    throw Error(
+      'Cannot confirm ' + kind + ' ' +
+      (on ? 'on' : 'off') + '; ' +
+      await this.prejoinStatus()
+    );
+  }
+
+  async prejoinStatus() {
+    if (!this.page) return 'no browser page';
+
+    const host = await this.page.evaluate(
+      () => location.hostname
+    ).catch(() => 'unknown');
+
+    if (host === 'accounts.google.com') {
+      return 'Google account login required';
+    }
+
+    if (this.admitted) {
+      return 'meeting admitted; ' +
+        (await this.mediaButtons('microphone')).length +
+        ' identifiable microphone controls; ' +
+        (await this.mediaButtons('camera')).length +
+        ' identifiable camera controls';
+    }
+
+    const join = await this.visible(
+      this.page.getByRole('button', {
+        name: /^(join now|ask to join|join meeting|ask to join meeting)(?:\s*\([^)]*\))?$/i
+      })
+    );
+
+    const signIn = await this.visible(
+      this.page.getByRole('button', {
+        name: /^sign in$|^log in$/i
+      }).or(this.page.getByRole('link', {
+        name: /^sign in$|^log in$/i
+      }))
+    );
+
+    const permission = await this.visible(
+      this.page.getByText(
+        /allow access to (?:your )?(?:camera|microphone)|use your camera and microphone|allow (?:your )?microphone/i
+      )
+    );
+
+    const restricted = await this.visible(
+      this.page.getByText(
+        /you can.?t join|you cannot join|not allowed to join|meeting has ended|meeting code (?:is )?invalid/i
+      )
+    );
+
+    const devices = await this.page.evaluate(async () => {
+      try {
+        const d = await navigator.mediaDevices.enumerateDevices();
+
+        return d.some(x => x.kind === 'audioinput')
+          ? 'mic detected'
+          : 'no mic detected';
+      } catch {
+        return 'devices unverified';
+      }
+    }).catch(() => 'devices unverified');
+
+    if (restricted) {
+      return 'Meet access denied or meeting unavailable';
+    }
+
+    return 'join button ' +
+      (join ? 'visible' : 'absent') + '; ' +
+      (signIn ? 'sign-in prompt; ' : '') +
+      (permission ? 'device permission prompt; ' : '') +
+      devices;
+  }
+
+  // JOIN MEETING
   async join(schedule) {
-    const {chromium}=await import('playwright');
-    const headless=process.env.HEADLESS==='1';
-    this.runtime=await startMedia({headless,signal:this.signal});
-    if(this.signal?.aborted) throw Error('Cancelled');
-    this.browser=await chromium.launch({headless,env:this.runtime.env,timeout:45000,args:['--disable-dev-shm-usage','--lang=en-US']});
-    if(this.signal?.aborted) throw Error('Cancelled');
-    this.context=await this.browser.newContext({permissions:['microphone','camera'],locale:'en-US'});
-    this.page=await this.context.newPage();
-    await this.page.goto(schedule.meetingUrl,{waitUntil:'domcontentloaded',timeout:45000});
-    const joinButton=this.page.getByRole('button',{name:/^(join now|ask to join|join meeting)$/i}).first();
-    const nameBox=this.page.getByRole('textbox',{name:/your name|name/i}).first();
-    const leave=this.page.getByRole('button',{name:/leave call|leave meeting/i}).first();
-    const deadline=Date.now()+40000;
-    while(Date.now()<deadline) {
-      if(this.signal?.aborted) throw Error('Cancelled');
-      if(await this.visible(joinButton)) break;
-      if(await this.visible(nameBox)) await nameBox.fill(schedule.botName);
+    const { chromium } = await import('playwright');
+
+    const headless = process.env.HEADLESS === '1';
+
+    this.runtime = await startMedia({
+      headless,
+      signal: this.signal
+    });
+
+    if (this.signal?.aborted) {
+      throw Error('Cancelled');
+    }
+
+    this.browser = await chromium.launch({
+      headless,
+      env: this.runtime.env,
+      timeout: 45000,
+      args: [
+        '--disable-dev-shm-usage',
+        '--lang=en-US'
+      ]
+    });
+
+    if (this.signal?.aborted) {
+      throw Error('Cancelled');
+    }
+
+    this.context = await this.browser.newContext({
+      permissions: ['microphone', 'camera'],
+      locale: 'en-US'
+    });
+
+    this.page = await this.context.newPage();
+
+    await this.page.goto(schedule.meetingUrl, {
+      waitUntil: 'domcontentloaded',
+      timeout: 45000
+    });
+
+    const joinButton = this.page.getByRole('button', {
+      name: /^(join now|ask to join|join meeting|ask to join meeting)(?:\s*\([^)]*\))?$/i
+    }).first();
+
+    const nameBox = this.page.getByRole('textbox', {
+      name: /your name|enter your name|^name$/i
+    }).or(this.page.locator(
+      'input[placeholder*="your name" i],' +
+      'input[aria-label*="your name" i]'
+    )).first();
+
+    const leave = this.page.getByRole('button', {
+      name: /leave call|leave meeting/i
+    }).first();
+
+    const deadline = Math.min(
+      Date.now() + 60000,
+      schedule.actions.at(-1).at
+    );
+
+    let joinReady = false;
+
+    while (Date.now() < deadline) {
+      if (this.signal?.aborted) {
+        throw Error('Cancelled');
+      }
+
+      if (await this.page.evaluate(
+        () => location.hostname === 'accounts.google.com'
+      ).catch(() => false)) {
+        throw Error(
+          'Google account login required; ' +
+          'this bot only supports permitted guest access'
+        );
+      }
+
+      if (await this.visible(nameBox)) {
+        await nameBox.fill(schedule.botName);
+      }
+
+      if (
+        await this.visible(joinButton) &&
+        await joinButton.isEnabled().catch(() => false)
+      ) {
+        joinReady = true;
+        break;
+      }
+
       await this.page.waitForTimeout(500);
     }
-    if(await this.visible(nameBox)) await nameBox.fill(schedule.botName);
-    await this.toggle('microphone',false);
-    await this.toggle('camera',false);
-    await joinButton.click({timeout:5000});
-    // The organizer may have to admit the bot. No bypass is attempted.
-    const admissionEnd=Math.min(Date.now()+90000,schedule.actions.at(-1).at);
-    while(Date.now()<admissionEnd) {
-      if(this.signal?.aborted) throw Error('Cancelled');
-      if(await this.visible(leave)) { await this.toggle('microphone',false); return; }
+
+    if (!joinReady) {
+      throw Error(
+        'Meet pre-join screen not ready; ' +
+        await this.prejoinStatus()
+      );
+    }
+
+    // Join with microphone and camera off.
+    await this.toggle('microphone', false);
+    await this.toggle('camera', false);
+
+    await joinButton.click({ timeout: 5000 });
+
+    // Wait for admission by the meeting host.
+    const admissionEnd = Math.min(
+      Date.now() + 90000,
+      schedule.actions.at(-1).at
+    );
+
+    while (Date.now() < admissionEnd) {
+      if (this.signal?.aborted) {
+        throw Error('Cancelled');
+      }
+
+      if (await this.visible(leave)) {
+        this.admitted = true;
+
+        await this.toggle('microphone', false);
+        await this.toggle('camera', false);
+
+        return;
+      }
+
       await this.page.waitForTimeout(500);
     }
-    throw Error('Not admitted before timeout; check meeting access or login requirements');
+
+    throw Error(
+      'Not admitted before timeout; ' +
+      'check meeting access or login requirements'
+    );
   }
+
   async ensureJoined() {
-    if(!this.page || !await this.visible(this.page.getByRole('button',{name:/leave call|leave meeting/i}))) throw Error('Meeting session is not active');
+    if (
+      !this.page ||
+      !await this.visible(this.page.getByRole('button', {
+        name: /leave call|leave meeting/i
+      }))
+    ) {
+      throw Error('Meeting session is not active');
+    }
   }
+
+  // SEND SCHEDULED MESSAGE
   async send(message) {
     await this.ensureJoined();
-    const input=this.page.locator('textarea[placeholder*="message" i]:visible, textarea[aria-label*="message" i]:visible, [contenteditable="true"][aria-label*="message" i]:visible').first();
-    if(!await this.visible(input)) {
-      await this.page.getByRole('button',{name:/chat with everyone|in-call messages|meeting chat|^chat$/i}).first().click({timeout:5000});
+
+    const input = this.page.locator(
+      'textarea[placeholder*="message" i]:visible,' +
+      'textarea[aria-label*="message" i]:visible,' +
+      '[contenteditable="true"][aria-label*="message" i]:visible'
+    ).first();
+
+    if (!await this.visible(input)) {
+      await this.page.getByRole('button', {
+        name: /chat with everyone|in-call messages|meeting chat|^chat$/i
+      }).first().click({ timeout: 5000 });
     }
-    await input.waitFor({state:'visible',timeout:5000});
-    // Restrict to a visible editor in the chat panel; if ambiguous, fail instead of sending twice.
+
+    await input.waitFor({
+      state: 'visible',
+      timeout: 5000
+    });
+
     await input.fill(message);
-    const send=this.page.getByRole('button',{name:/^send( message)?$/i}).first();
-    await send.click({timeout:5000});
+
+    const send = this.page.getByRole('button', {
+      name: /^send( message)?$/i
+    }).first();
+
+    await send.click({ timeout: 5000 });
   }
-  async play(file,seconds) {
+
+  // PLAY SCHEDULED AUDIO
+  async play(file, seconds) {
     await this.ensureJoined();
-    if(seconds<1) throw Error('Not enough time before scheduled leave');
-    const dir=await mkdtemp(join(tmpdir(),'meet-audio-'));
-    const wav=join(dir,'play.wav');
+
+    if (seconds < 1) {
+      throw Error('Not enough time before scheduled leave');
+    }
+
+    const dir = await mkdtemp(
+      join(tmpdir(), 'meet-audio-')
+    );
+
+    const wav = join(dir, 'play.wav');
+
     try {
-      await cmd('ffmpeg',['-nostdin','-v','error','-protocol_whitelist','file,pipe','-i',join(this.audioDir,file),'-vn','-t',String(seconds),'-ac','1','-ar','48000',wav],30000);
-      await this.toggle('microphone',true);
-      try { await cmd('paplay',['--device=meet_feed',wav],Math.ceil(seconds*1000)+3000,this.runtime.env); }
-      finally { await this.toggle('microphone',false).catch(async()=>{await this.close();throw Error('Mute failed; browser closed for safety')}); }
-    } finally { await rm(dir,{recursive:true,force:true}); }
+      await cmd('ffmpeg', [
+        '-nostdin',
+        '-v', 'error',
+        '-protocol_whitelist', 'file,pipe',
+        '-i', join(this.audioDir, file),
+        '-vn',
+        '-t', String(seconds),
+        '-ac', '1',
+        '-ar', '48000',
+        wav
+      ], 30000);
+
+      await this.toggle('microphone', true);
+
+      try {
+        await cmd(
+          'paplay',
+          ['--device=meet_feed', wav],
+          Math.ceil(seconds * 1000) + 3000,
+          this.runtime.env
+        );
+      } finally {
+        await this.toggle('microphone', false)
+          .catch(async () => {
+            await this.close();
+
+            throw Error(
+              'Mute failed; browser closed for safety'
+            );
+          });
+      }
+    } finally {
+      await rm(dir, {
+        recursive: true,
+        force: true
+      });
+    }
   }
-  async leave(){
-    if(!this.page) return;
-    const button=this.page.getByRole('button',{name:/leave call|leave meeting/i}).first();
-    if(await this.visible(button)) await button.click({timeout:5000});
+
+  // LEAVE MEETING
+  async leave() {
+    if (!this.page) return;
+
+    const button = this.page.getByRole('button', {
+      name: /leave call|leave meeting/i
+    }).first();
+
+    if (await this.visible(button)) {
+      await button.click({ timeout: 5000 });
+    }
+
     await this.close();
   }
-  async close(){
-    try { if(this.browser) { const b=this.browser;this.browser=null;await b.close(); } }
-    finally { if(this.runtime){const r=this.runtime;this.runtime=null;await r.close();} }
+
+  // CLEANUP RESOURCES
+  async close() {
+    try {
+      if (this.browser) {
+        const b = this.browser;
+        this.browser = null;
+        await b.close();
+      }
+    } finally {
+      if (this.runtime) {
+        const r = this.runtime;
+        this.runtime = null;
+        await r.close();
+      }
+    }
   }
 }
