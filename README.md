@@ -17,7 +17,7 @@ Important Render limits: free web services have 512 MB RAM and 0.1 CPU; Chromium
 Generate a secret (example: openssl rand -hex 32). Then run:
 
     docker build -t meet-scheduler .
-    docker run --rm --name meet-scheduler --shm-size=512m -p 127.0.0.1:3000:3000 -e ADMIN_TOKEN=YOUR_RANDOM_SECRET meet-scheduler
+    docker run --rm --name meet-scheduler --shm-size=512m -p 127.0.0.1:3000:10000 -e ADMIN_TOKEN=YOUR_RANDOM_SECRET meet-scheduler
 
 Open http://localhost:3000. For remote VPS access, tunnel SSH or place behind an HTTPS reverse proxy. Keep admin token private. Avoid direct public HTTP. The container accepts one scheduled meeting at a time. No need for AWS, Redis or credentials for anonymous guest meetings. If Google Meet requires login, this starter intentionally fails rather than automating account login or bypassing admission. A dedicated approved account with a separately configured persistent browser profile would be needed for those meetings.
 
@@ -27,9 +27,13 @@ Open http://localhost:3000. For remote VPS access, tunnel SSH or place behind an
 - Chat/audio actions delayed more than 60 seconds are skipped. A failed action is logged; no blind repeat.
 - Audio is limited to 60 seconds per action or less near the leave time. Do not overlap actions; longer preceding actions can delay following actions.
 - Bot starts muted and camera off; unmute only for a local clip. Incoming meeting output goes to a separate silent sink. Browser itself still participates in media communication.
-- A cancel request attempts to close browser immediately. Max schedule length 4 hours; schedule up to seven days ahead.
+- A cancel request attempts to close browser immediately. Max schedule length 16 hours; schedule up to seven days ahead.
 - On restart jobs are not recovered. This protects against automatically replaying messages, but requires resubmitting. Status does not guarantee that chat was delivered remotely; it reports browser action completion.
 - No recording, transcription, AI model, or meeting-content logging. This code does not guarantee Google's admission rules or stable UI selectors.
+
+## Startup fix for Render port scan timeout
+
+The Docker command is now directly `node server.js`, listening on `0.0.0.0` and Render's `PORT` (10000 in the blueprint). PulseAudio and Xvfb initialize only when a meeting begins, with startup timeouts and cleanup. Replace all files from this revision, commit, and redeploy. If the service has a custom Docker Command in Render, clear it or use `node server.js`. Look for `Listening on 0.0.0.0:10000` in logs. If the error says ADMIN_TOKEN is missing, check the existing environment variable (never commit it). Health demonstrates web availability only, not that the browser or microphone works.
 
 ## Test
 

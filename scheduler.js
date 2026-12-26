@@ -26,7 +26,7 @@ export function validateSchedule(s, now = Date.now()) {
   if (actions[0].type !== 'JOIN' || actions.at(-1).type !== 'LEAVE' || actions.slice(1,-1).some(a=>['JOIN','LEAVE'].includes(a.type))) throw Error('Exactly one JOIN first and one LEAVE last');
   if (actions.some((a,i)=>i && a.at <= actions[i-1].at)) throw Error('Action times must be strictly increasing');
   if (actions[0].at < now + 5000) throw Error('Join must be at least 5 seconds in the future');
-  if (actions.at(-1).at - actions[0].at > 4*3600000) throw Error('Maximum meeting length is four hours');
+  if (actions.at(-1).at - actions[0].at > 16*3600000) throw Error('Maximum meeting length is 16 hours');
   if (actions[0].at - now > 7*86400000) throw Error('Schedule within the next seven days');
   return {meetingUrl:url.origin+url.pathname,botName:name,actions};
 }

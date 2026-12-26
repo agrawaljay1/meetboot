@@ -2,10 +2,11 @@ import {spawn} from 'node:child_process';
 import {join} from 'node:path';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
+import {startMedia} from './media.js';
 
-function cmd(command,args,timeout=60000) {
+function cmd(command,args,timeout=60000,env=process.env) {
   return new Promise((resolve,reject)=>{
-    const p=spawn(command,args,{stdio:['ignore','ignore','pipe']});
+    const p=spawn(command,args,{env,stdio:['ignore','ignore','pipe']});
     let err=''; let timed=false;
     p.stderr.on('data',v=>{err=(err+v).slice(-1500)});
     const t=setTimeout(()=>{timed=true;p.kill('SIGKILL')},timeout);
@@ -30,7 +31,11 @@ export class MeetBot {
   }
   async join(schedule) {
     const {chromium}=await import('playwright');
-    this.browser=await chromium.launch({headless:process.env.HEADLESS==='1',args:['--disable-dev-shm-usage','--lang=en-US']});
+    const headless=process.env.HEADLESS==='1';
+    this.runtime=await startMedia({headless,signal:this.signal});
+    if(this.signal?.aborted) throw Error('Cancelled');
+    this.browser=await chromium.launch({headless,env:this.runtime.env,timeout:45000,args:['--disable-dev-shm-usage','--lang=en-US']});
+    if(this.signal?.aborted) throw Error('Cancelled');
     this.context=await this.browser.newContext({permissions:['microphone','camera'],locale:'en-US'});
     this.page=await this.context.newPage();
     await this.page.goto(schedule.meetingUrl,{waitUntil:'domcontentloaded',timeout:45000});
@@ -80,7 +85,7 @@ export class MeetBot {
     try {
       await cmd('ffmpeg',['-nostdin','-v','error','-protocol_whitelist','file,pipe','-i',join(this.audioDir,file),'-vn','-t',String(seconds),'-ac','1','-ar','48000',wav],30000);
       await this.toggle('microphone',true);
-      try { await cmd('paplay',['--device=meet_feed',wav],Math.ceil(seconds*1000)+3000); }
+      try { await cmd('paplay',['--device=meet_feed',wav],Math.ceil(seconds*1000)+3000,this.runtime.env); }
       finally { await this.toggle('microphone',false).catch(async()=>{await this.close();throw Error('Mute failed; browser closed for safety')}); }
     } finally { await rm(dir,{recursive:true,force:true}); }
   }
@@ -90,5 +95,8 @@ export class MeetBot {
     if(await this.visible(button)) await button.click({timeout:5000});
     await this.close();
   }
-  async close(){ if(this.browser) { const b=this.browser;this.browser=null;await b.close(); } }
+  async close(){
+    try { if(this.browser) { const b=this.browser;this.browser=null;await b.close(); } }
+    finally { if(this.runtime){const r=this.runtime;this.runtime=null;await r.close();} }
+  }
 }

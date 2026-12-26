@@ -7,6 +7,6 @@ RUN npm install --omit=dev && npx playwright install --with-deps chromium && chm
 COPY --chown=node:node . .
 RUN chmod +x start.sh
 USER node
-ENV PORT=3000
-EXPOSE 3000
-CMD ["./start.sh"]
+ENV PORT=10000
+EXPOSE 10000
+CMD ["node", "server.js"]

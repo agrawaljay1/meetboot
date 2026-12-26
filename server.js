@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {timingSafeEqual} from 'node:crypto';
 import {validateSchedule,executeSchedule} from './scheduler.js';
 import {MeetBot} from './bot.js';
+console.log('Starting Meet Scheduler HTTP server');
 const token=process.env.ADMIN_TOKEN;
 if(!token || token.length<24) { console.error('Set ADMIN_TOKEN to a random secret of at least 24 characters');process.exit(1); }
 const port=Number(process.env.PORT||3000);
@@ -68,5 +69,6 @@ const server=http.createServer(async(req,res)=>{
   }
   return send(res,404,{error:'Not found'});
 });
-server.listen(port,'0.0.0.0',()=>console.log('Listening on '+port));
+server.on('error',e=>{console.error('HTTP startup failed:',e.message);process.exit(1)});
+server.listen(port,'0.0.0.0',()=>console.log('Listening on 0.0.0.0:'+port));
 process.on('SIGTERM',async()=>{active?.controller.abort();await active?.bot?.close().catch(()=>{});server.close(()=>process.exit(0));setTimeout(()=>process.exit(0),4000).unref()});
