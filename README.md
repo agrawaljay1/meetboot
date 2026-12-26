@@ -1,49 +1,55 @@
-# Meet Scheduler Lite
+# Meet Scheduler Lite v5
 
-Experimental single-meeting scheduler with a web dashboard, no paid meeting API, no model, and no database. Uses Playwright Chromium and a virtual PulseAudio microphone on Linux. Intended for authorized meetings with an identifiable bot; no capture, transcription or analysis is implemented. Host admission is required when Google Meet asks for it.
+One guest bot, one schedule at a time. Join, send the supplied text, play local MP3/WAV clips through a virtual microphone, and leave. No AI, recording, transcription, screen capture, or analysis. The browser participates in Meet and can receive media. Its speaker goes to a separate silent sink.
 
-## Render deployment (experimental; not a reliable free Meet runner)
+## Update your existing deployment
 
-1. Extract the ZIP and upload the files to a new GitHub repository (including Dockerfile, render.yaml and hidden .gitignore). Keep it private if desired.
-2. In Render choose New > Blueprint and connect the repository. The blueprint declares a free Docker web service and a generated ADMIN_TOKEN. Or create a Docker Web Service, Free, and generate ADMIN_TOKEN manually (at least 24 random characters). Do not paste it into GitHub.
-3. Wait for the Docker build. Visit the Render URL. Copy the ADMIN_TOKEN from the Render environment settings into the dashboard Admin token field. Connect.
-4. Set IST date, join/leave times, add messages and audio files, confirm meeting permission, then submit. Use a test meeting where the bot can join as an anonymous guest.
-5. Optionally configure an ordinary uptime monitor on HTTPS://YOUR-SERVICE.onrender.com/health every 10 minutes (if available on the monitor plan). Health only returns {"ok":true}; it does not execute jobs or show whether a bot is in the meeting.
+1. Wait for any active schedule to finish. Restarting or deploying clears the current job and uploaded files.
+2. Replace **bot.js**, **index.html** and **server.js** at the root of the existing repository, in **one commit**. No new environment variables, token or Blueprint are required. If starting with the whole package, extract it first. Do not upload the ZIP itself to the repository.
+3. Deploy that commit and refresh the dashboard. Check for **Dashboard v5 · Server v5**. The public endpoint /health should return {"ok":true,"build":"v5"}. This confirms the version of the running service, not meeting access.
+4. Connect with the existing admin token. Enter a valid Meet link and the bot name (up to 60 characters). Only use meetings whose organizer has authorized this bot. Confirm permission.
+5. Choose **Test guest access**. It checks the guest screen immediately. If your real job includes audio, add an audio row before testing to use the same microphone setting. The test does not upload the clip, send messages or click the final Join button. It uses the same service slot as a meeting. Wait for the test to finish before scheduling a job.
+6. **TEST READY** means a Join control was enabled and actionable. It does not mean admission, successful chat delivery, or working audio. On failure, refer to the last TEST lines. Avoid sharing your token, meeting code or private content.
+7. Set the **Date**, **Hour** (00–23) and **Minute** (00–59) for every row in IST. For a quick test, set Join five minutes in the future, a message three minutes after Join, a short clip five minutes after Join, and Leave eight minutes after Join. Click **Schedule meeting**. Admit the identified bot if the host is asked.
+8. Changing dates or times on the form does not edit a submitted schedule. Cancel and resubmit to make changes.
 
-Important Render limits: free web services have 512 MB RAM and 0.1 CPU; Chromium may be killed for memory or be too slow. A monitor may prevent inactivity spin-down but doesn't prevent restarts, bandwidth caps, deployment resets or suspensions. Uploaded files and current schedule are temporary and will be lost on restart. The free allocation is 750 instance-hours per workspace/month. Google Meet sends/receives media; high outbound traffic may trigger provider limits. Don't rely on this free deployment for important meetings. Use a 2–4 vCPU, 4 GB+ RAM Ubuntu VPS (e.g. Azure for Students credits) if the browser cannot run. No guarantee of free 24/7 operation.
+## What v5 checks
 
-## On an Ubuntu VPS or Docker Desktop
+The public guest form may first display a media prompt. When available, chat-only jobs select Continue without microphone and camera. Audio jobs request the virtual microphone. The camera is not granted. When present, power off active media controls before Continue as guest. Fill Enter your name, wait for an enabled action such as Join now or Ask to join, then submit once on a real schedule. The visible text "Join now" can have the accessible name "Join now without microphone & camera". Scheduled admission is confirmed via the leave control. No log-in, verification or host controls are bypassed.
 
-Generate a secret (example: openssl rand -hex 32). Then run:
+The guest test and scheduled join log fixed stages and standard messages. No screenshots are taken. A generic absence of controls is not treated as a denial. The reasons are diagnostic signals and do not always identify the root cause.
 
-    docker build -t meet-scheduler .
-    docker run --rm --name meet-scheduler --shm-size=512m -p 127.0.0.1:3000:10000 -e ADMIN_TOKEN=YOUR_RANDOM_SECRET meet-scheduler
+| Log | What to check |
+| --- | --- |
+| GETTING_READY / NO_CONTROLS | The guest form has not appeared. Review the last screen flags, page counts, failed scripts and Render resource logs. |
+| GUEST_STALLED / NO_SUBMIT | A step after guest selection or name entry did not finish. Check the last stage and the guest name length. |
+| LOGIN / SIGN_IN_SCREEN / VERIFY | Sign-in or human verification may be required. The unattended guest bot cannot complete this flow. |
+| DENIED / ENDED / BAD_CODE | Meet showed refusal, end of call or code error. Check the host's access rules and current meeting link. |
+| ADMISSION | Join was clicked but admission was not confirmed before timeout. |
+| MEDIA / START / CLOSED | Check the latest Render logs for PulseAudio, Xvfb, Chromium or memory issues. |
+| MIC / CAMERA / FAILED_CLICK | A media or UI control was unavailable or ambiguous. |
+| HTTP / NAVIGATION / NETWORK | Check the status, provider connectivity and whether Meet finished loading. |
 
-Open http://localhost:3000. For remote VPS access, tunnel SSH or place behind an HTTPS reverse proxy. Keep admin token private. Avoid direct public HTTP. The container accepts one scheduled meeting at a time. No need for AWS, Redis or credentials for anonymous guest meetings. If Google Meet requires login, this starter intentionally fails rather than automating account login or bypassing admission. A dedicated approved account with a separately configured persistent browser profile would be needed for those meetings.
+## Limits and privacy
 
-## Behavior
+- 16 hours is the app's maximum per schedule. Service availability and Meet duration are not guaranteed. The schedule can start up to seven days ahead. Leave must be later than Join, use the next date when crossing midnight.
+- One job and 50 total actions including Join and Leave. Use distinct times. Actions more than 60 seconds late are skipped. Allow time for the host to admit the bot. Audio is limited to 8 MiB total and up to 60 seconds per clip. Check actual delivery in your own test meeting.
+- This project uses a temporary job directory and in-memory state. Schedules do not survive redeploys, inactivity spin-down or process failure. Free hosting can be too resource-constrained for Chromium. An HTTP monitor does not guarantee browser reliability.
+- Never share ADMIN_TOKEN, commit real credentials, or put tokens in a URL. Use HTTPS outside localhost. The protected dashboard retains the most recent job's metadata and activity while the process runs. Uploaded audio is removed after job cleanup.
+- The server starts before PulseAudio or Xvfb. /health only checks the web service. Test guest access uses the actual deployment; the test may take a couple of minutes on slower hardware.
 
-- Join at the scheduled time; wait up to 90 seconds for admission (shorter if meeting end approaches).
-- Chat/audio actions delayed more than 60 seconds are skipped. A failed action is logged; no blind repeat.
-- Audio is limited to 60 seconds per action or less near the leave time. Do not overlap actions; longer preceding actions can delay following actions.
-- Bot starts muted and camera off; unmute only for a local clip. Incoming meeting output goes to a separate silent sink. Browser itself still participates in media communication.
-- A cancel request attempts to close browser immediately. Max schedule length 16 hours; schedule up to seven days ahead.
-- On restart jobs are not recovered. This protects against automatically replaying messages, but requires resubmitting. Status does not guarantee that chat was delivered remotely; it reports browser action completion.
-- No recording, transcription, AI model, or meeting-content logging. This code does not guarantee Google's admission rules or stable UI selectors.
+## New deployment
 
-## Startup fix for Render port scan timeout
+Unzip into a repository. Use the included render.yaml Blueprint or Docker Web Service with ADMIN_TOKEN (a random secret at least 24 characters). Docker starts node server.js. Keep an existing token unchanged during updates.
 
-The Docker command is now directly `node server.js`, listening on `0.0.0.0` and Render's `PORT` (10000 in the blueprint). PulseAudio and Xvfb initialize only when a meeting begins, with startup timeouts and cleanup. Replace all files from this revision, commit, and redeploy. If the service has a custom Docker Command in Render, clear it or use `node server.js`. Look for `Listening on 0.0.0.0:10000` in logs. If the error says ADMIN_TOKEN is missing, check the existing environment variable (never commit it). Health demonstrates web availability only, not that the browser or microphone works.
+For Docker Desktop or an Ubuntu machine with Docker, from the project folder on a POSIX shell:
 
-## Test
+    export ADMIN_TOKEN="$(openssl rand -hex 32)"
+    docker build -t meet-scheduler-lite .
+    docker run --rm --shm-size=512m -p 127.0.0.1:3000:10000 -e ADMIN_TOKEN meet-scheduler-lite
 
-    npm test
+Use the generated secret from your shell privately at http://localhost:3000. The browser and virtual audio dependencies are installed by the Dockerfile. Running node server.js without those dependencies only tests the HTTP dashboard.
 
-Tests use a mock bot to validate schedule ordering, failures and time handling. Real Google Meet UI and audio routing must be tested in a permitted meeting. If the UI changes, update bot.js locators. Browser and system dependencies are installed by Docker. The public health endpoint does not expose any schedule or credential.
+## Development checks
 
-## Sources
-
-- https://render.com/docs/free
-- https://render.com/docs/compute-plans
-- https://render.com/articles/do-render-apps-sleep-or-have-cold-starts
-- https://playwright.dev/docs/api/class-browsercontext
+Run npm test on Node 22. These tests use synthetic controls, a mock scheduler and a minimal DOM for time-field logic. They make no external meeting requests. A live pre-join check verified the guest button, name textbox and the extended accessible name of the enabled Join button. Joining and audio playback on your Render instance still require a test on that deployment.

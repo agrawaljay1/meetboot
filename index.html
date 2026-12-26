@@ -1,30 +1,277 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Meet Scheduler Lite</title>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meet Scheduler Lite</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#17253a;font:15px system-ui,sans-serif}main{max-width:860px;margin:auto;padding:32px 16px}header{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-bottom:24px}h1{font-size:29px;letter-spacing:-1px;margin:0}h2{font-size:18px;margin:0 0 14px}.muted{color:#60718a;font-size:13px}section{background:white;border:1px solid #dce3ed;padding:20px;border-radius:14px;margin-bottom:16px}label{display:block;font-weight:600;font-size:13px;margin:12px 0 5px}input,select,textarea{width:100%;font:inherit;background:#fff;border:1px solid #c9d3e0;border-radius:7px;padding:10px;color:#17253a}button{font:600 14px system-ui;background:#2456cd;border:0;padding:11px 17px;color:white;border-radius:8px;cursor:pointer}button.secondary{background:#edf1f7;color:#27405f}button.danger{background:#a83131}button:disabled{opacity:.5;cursor:not-allowed}.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}.action{display:grid;grid-template-columns:140px 145px 1fr auto;align-items:center;gap:8px;padding:10px 0;border-top:1px solid #edf0f4}.action button{padding:10px}.buttons{display:flex;gap:10px;flex-wrap:wrap;margin-top:15px}#status{font-weight:700;padding:6px 10px;border-radius:6px;background:#e8edf6;font-size:12px}#notice{min-height:1.2em;color:#a83131;overflow-wrap:anywhere}#logs{white-space:pre-wrap;overflow-wrap:anywhere;font:13px ui-monospace,monospace;min-height:40px;max-height:350px;overflow:auto;background:#f5f7fb;padding:12px;border-radius:7px}.hint{border-left:3px solid #d89b28;padding-left:12px}.check{display:flex;align-items:flex-start;gap:8px}.check input{width:auto;margin-top:3px}.check label{margin:0;font-weight:400}@media(max-width:600px){.row,.action{grid-template-columns:1fr}.action{padding:12px 0}header{align-items:flex-start}section{padding:15px}}
-</style></head>
-<body><main><header><div><h1>Meet Scheduler Lite</h1><div class="muted">Google Meet automation · IST (UTC+05:30)</div></div><span id="status">NOT CONNECTED</span></header>
-<section><h2>Admin access</h2><label for="token">Admin token set on your server</label><input id="token" type="password" autocomplete="off" placeholder="ADMIN_TOKEN"><div class="buttons"><button id="connect">Connect</button></div></section>
-<section><h2>Meeting</h2><label for="link">Google Meet link</label><input id="link" placeholder="https://meet.google.com/abc-defg-hij"><label for="name">Bot display name</label><input id="name" value="Schedule Assistant Bot"><div class="row"><div><label for="join">Join date and time (IST)</label><input type="datetime-local" id="join"></div><div><label for="leave">Leave date and time (IST)</label><input type="datetime-local" id="leave"></div></div><p class="muted">Use a meeting where the organizer has agreed to admit the identified bot.</p></section>
-<section><h2>Scheduled messages and audio</h2><div id="actions"></div><div class="buttons"><button id="addMessage" class="secondary">+ Message</button><button id="addAudio" class="secondary">+ Audio</button></div><p class="muted">MP3/WAV, maximum 8 MB total. Audio plays for at most 60 seconds per action. Give each clip enough time before your next action.</p></section>
-<section><div class="check"><input type="checkbox" id="consent"><label for="consent">I have permission to run this bot in this meeting, and understand it may require host admission.</label></div><div class="buttons"><button id="submit">Schedule meeting</button><button id="cancel" class="danger">Cancel / leave</button></div><p id="notice" role="alert"></p><p class="muted hint">Free hosting can restart at any time. This prototype holds the schedule and uploads in the running instance only; a restart loses them. Do not use it for critical meetings.</p></section>
-<section><h2>Activity log</h2><pre id="logs">Connect to see status.</pre></section></main>
+:root{color-scheme:light;--ink:#17253a;--dim:#516580;--line:#dbe3ed;--primary:#174cc0}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6fa;color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:990px;margin:auto;padding:32px 18px}
+header,.heading,.buttons,.actionTitle{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header{margin-bottom:24px}h1,h2,h3,p{margin:0}
+h1{font-size:clamp(23px,4vw,30px);letter-spacing:-.8px}h2{font-size:19px}h3{font-size:15px}
+.muted,small{font-size:14px;color:var(--dim)}
+section{background:white;border:1px solid var(--line);padding:22px;border-radius:15px;margin-bottom:16px;min-width:0}
+label,.field{display:block;min-width:0;font-weight:600;font-size:14px}
+input,select,textarea{display:block;width:100%;min-width:0;max-width:100%;min-height:46px;font:400 16px/1.3 system-ui,sans-serif;color:var(--ink);background:white;border:1px solid #b6c3d6;border-radius:8px;padding:10px;margin-top:5px}
+input[type=date],select{font-variant-numeric:tabular-nums}
+input[type=date]{min-width:0;padding-inline:8px}
+input[type=file]{overflow:hidden;text-overflow:ellipsis}
+input[type=file]::file-selector-button{border:0;padding:5px 10px;background:#e9eff9;border-radius:5px;color:#233e6d;cursor:pointer}
+input:focus-visible,select:focus-visible,button:focus-visible{outline:3px solid #638be1;outline-offset:2px}
+button{font:600 15px system-ui;background:var(--primary);border:0;padding:12px 17px;color:white;border-radius:8px;cursor:pointer}
+button.secondary{background:#eaf0fa;color:#224377}
+button.danger{background:#fff0f0;color:#982323}
+button.remove{background:transparent;padding:6px;color:#9a2d2d;font-size:14px}
+button:disabled{opacity:.55;cursor:wait}
+.buttons{justify-content:flex-start;margin:14px 0 0}
+.sectionNote{margin-top:14px}
+.login{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:12px;margin-top:10px}
+.login button{min-height:46px}
+.meetingInputs,.ends,.actionBody{display:grid;gap:18px;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:16px}
+.meetingInputs{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}
+.timebox{display:grid;min-width:0;grid-template-columns:minmax(160px,1.5fr) minmax(78px,1fr) minmax(84px,1fr);gap:10px}
+.timebox label{color:var(--dim);font-size:13px}
+.timebox select{font-size:17px;padding-inline:10px}
+.ends>div,.action,.actionBody>*{min-width:0}
+.ends>div{border-top:1px solid #e8edf4;padding-top:14px}
+.ends h3{margin-bottom:7px}
+.action{border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
+.actionBody{margin-top:5px;align-items:start}
+.actionBody>.field{font-size:13px;color:var(--dim)}
+.actionBody input[type=file]{padding:7px}
+#status{font-size:13px;font-weight:650;background:#e6edf7;padding:7px 12px;border-radius:8px;overflow-wrap:anywhere}
+#status[data-state=in_meeting],#status[data-state=test_ready],#status[data-state=completed]{background:#dcf5e6;color:#126443}
+#status[data-state=test_failed],#status[data-state=failed],#status[data-state=disconnected]{background:#feeceb;color:#9a2929}
+#notice{color:#952525;font-weight:500;margin-top:14px;overflow-wrap:anywhere}
+#notice:empty{display:none}
+#logs{white-space:pre-wrap;overflow-wrap:anywhere;max-height:400px;overflow:auto;font:14px/1.6 ui-monospace,monospace;background:#f4f6fa;border-radius:9px;padding:14px;margin:12px 0 0}
+.check{display:flex;gap:9px;align-items:flex-start}
+.check input{min-height:0;width:18px;height:18px;margin:2px 0;flex:none}
+.check label{font-weight:450}
+@media(max-width:840px){.ends,.actionBody{grid-template-columns:minmax(0,1fr)}.timebox{grid-template-columns:minmax(170px,1.4fr) minmax(85px,1fr) minmax(85px,1fr)}}
+@media(max-width:620px){main{padding:18px 10px}section{padding:15px}.meetingInputs{grid-template-columns:1fr}.login{grid-template-columns:1fr}.login button{justify-self:start}.timebox{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px}.timebox label:first-child{grid-column:1/-1}.timebox select{font-size:18px}.buttons{gap:8px}button{padding:12px 13px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><h1>Meet Scheduler Lite</h1><p class="muted">India time (IST, UTC+05:30) · 24-hour clock</p></div>
+  <span id="status" aria-live="polite">Not connected</span>
+</header>
+<section>
+  <div class="heading"><h2>Admin access</h2><small id="build">Dashboard v5 · Checking server…</small></div>
+  <div class="login"><label>Admin token<input id="token" type="password" autocomplete="off" placeholder="ADMIN_TOKEN"></label><button id="connect">Connect</button></div>
+</section>
+<section>
+  <h2>Meeting</h2>
+  <div class="meetingInputs">
+    <label>Google Meet link<input id="link" type="url" placeholder="https://meet.google.com/abc-defg-hij"></label>
+    <label>Bot display name<input id="name" maxlength="60" value="Schedule Assistant Bot"></label>
+  </div>
+  <div class="ends">
+    <div><h3>Join (IST)</h3><div class="timebox" id="join"></div></div>
+    <div><h3>Leave (IST)</h3><div class="timebox" id="leave"></div></div>
+  </div>
+  <p class="muted sectionNote">For an overnight meeting, choose the next date for Leave. Maximum duration is 16 hours.</p>
+</section>
+<section>
+  <h2>Scheduled messages and audio</h2>
+  <div id="actions"></div>
+  <div class="buttons"><button id="addMessage" class="secondary">+ Message</button><button id="addAudio" class="secondary">+ Audio</button></div>
+  <p class="muted sectionNote">Give each action its own minute between Join and Leave. MP3 or WAV, 8 MB total, up to 60 seconds per clip.</p>
+</section>
+<section>
+  <div class="check"><input type="checkbox" id="consent"><label for="consent">I have permission to run this bot in this meeting. The host may need to admit it.</label></div>
+  <div class="buttons"><button id="test" class="secondary">Test guest access</button><button id="submit">Schedule meeting</button><button id="cancel" class="danger">Cancel / leave</button></div>
+  <p class="muted sectionNote">Test guest access checks the guest form now and stops before Join. It does not schedule a meeting.</p>
+  <p id="notice" role="alert"></p>
+  <p class="muted sectionNote">A server restart or spin-down clears this schedule and uploaded audio.</p>
+</section>
+<section><div class="heading"><h2>Activity log</h2><button class="secondary" id="refresh">Refresh</button></div><pre id="logs">Connect to see status.</pre></section>
+</main>
 <script>
-const $=id=>document.getElementById(id);let timer=null;
-function fmt(d){return new Date(d.getTime()+330*60000).toISOString().slice(0,16)}
-$('join').value=fmt(new Date(Date.now()+5*60000));$('leave').value=fmt(new Date(Date.now()+35*60000));
-function add(type){const row=document.createElement('div');row.className='action';row.dataset.type=type;
-const time=document.createElement('input');time.type='datetime-local';time.value=fmt(new Date(Date.now()+10*60000));time.setAttribute('aria-label','Action time IST');row.append(time);
-const kind=document.createElement('span');kind.textContent=type==='SEND_MESSAGE'?'Chat message':'Audio playback';row.append(kind);
-const value=document.createElement('input');value.type=type==='SEND_MESSAGE'?'text':'file';value.setAttribute('aria-label',kind.textContent);if(type==='PLAY_AUDIO')value.accept='.mp3,.wav';else value.placeholder='Message';row.append(value);
-const del=document.createElement('button');del.type='button';del.className='secondary';del.textContent='Remove';del.onclick=()=>row.remove();row.append(del);$('actions').append(row);}
-$('addMessage').onclick=()=>add('SEND_MESSAGE');$('addAudio').onclick=()=>add('PLAY_AUDIO');
-async function api(path,method='GET',body){const r=await fetch(path,{method,headers:{Authorization:'Bearer '+$('token').value,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});const data=await r.json();if(!r.ok)throw Error(data.error||'Request failed');return data}
-function notice(t,ok=false){$('notice').textContent=t;$('notice').style.color=ok?'#176044':'#a83131'}
-async function poll(){try{const s=await api('/api/status');$('status').textContent=s.status.replaceAll('_',' ').toUpperCase();$('logs').textContent=s.logs.map(x=>new Date(x.at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' · '+x.type+' · '+x.message).join('\n')||'No actions yet.';if(timer===null)timer=setInterval(poll,5000)}catch(e){if(timer!==null){clearInterval(timer);timer=null}$('status').textContent='DISCONNECTED';notice(e.message)}}
-$('connect').onclick=poll;
-const readBase64=file=>new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=reject;reader.readAsDataURL(file)});
-$('submit').onclick=async()=>{try{if(!$('consent').checked)throw Error('Confirm permission first');$('submit').disabled=true;let files={},total=0;let actions=[{type:'JOIN',at:$('join').value+'+05:30'}];for(const r of $('actions').children){const [time,value]=r.querySelectorAll('input');const item={type:r.dataset.type,at:time.value+'+05:30'};if(item.type==='SEND_MESSAGE')item.message=value.value;else{const f=value.files[0];if(!f)throw Error('Select an audio file for every audio action');total+=f.size;if(total>8*1024*1024)throw Error('Audio files exceed 8 MB');if(Object.hasOwn(files,f.name))throw Error('Use distinct filenames for audio actions');item.file=f.name;files[f.name]=await readBase64(f)}actions.push(item)}actions.push({type:'LEAVE',at:$('leave').value+'+05:30'});actions.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));await api('/api/schedule','POST',{schedule:{meetingUrl:$('link').value,botName:$('name').value,actions},files});notice('Schedule accepted. Keep the server running.',true);await poll()}catch(e){notice(e.message)}finally{$('submit').disabled=false}};
+'use strict';
+const $ = id => document.getElementById(id);
+const MIN = 60000;
+const pad = n => String(n).padStart(2,'0');
+let timer = null;
+let serial = 0;
+function parts(timestamp) {
+  const iso = new Date(timestamp + 330 * MIN).toISOString();
+  return [iso.slice(0,10), iso.slice(11,13), iso.slice(14,16)];
+}
+function buildTime(box, timestamp, title) {
+  const values = parts(timestamp);
+  const fields = [['date','Date',0],['hour','Hour',24],['minute','Minute',60]];
+  box.setAttribute('role','group');
+  box.setAttribute('aria-label',title+' IST');
+  fields.forEach(([key,caption,n],i) => {
+    const label = document.createElement('label');
+    label.textContent = caption;
+    const field = document.createElement(n ? 'select' : 'input');
+    field.className = key;
+    field.id = box.id + '-' + key;
+    field.setAttribute('aria-label',title+' '+caption+' IST');
+    field.required = true;
+    if (n) {
+      for (let j=0; j<n; j++) field.add(new Option(pad(j),pad(j)));
+    } else field.type = 'date';
+    field.value = values[i];
+    label.append(field);
+    box.append(label);
+  });
+}
+function readTime(box) {
+  const get = key => box.querySelector('.'+key).value;
+  const date=get('date'), hour=get('hour'), minute=get('minute');
+  if (!date || !hour || !minute) throw Error('Complete the date, hour and minute for '+box.getAttribute('aria-label')+'.');
+  const value = date+'T'+hour+':'+minute+'+05:30';
+  if (!Number.isFinite(Date.parse(value))) throw Error('Choose a valid date and time.');
+  return value;
+}
+const start = Math.floor(Date.now()/MIN)*MIN + 5*MIN;
+buildTime($('join'),start,'Join');
+buildTime($('leave'),start+30*MIN,'Leave');
+function defaultActionTime() {
+  const join = Date.parse(readTime($('join')));
+  const leave = Date.parse(readTime($('leave')));
+  const used = new Set(Array.from($('actions').children, r=> Date.parse(readTime(r.querySelector('.timebox')))));
+  if (leave-join <= MIN) throw Error('Leave at least two minutes between Join and Leave to add an action.');
+  for (let d of [2,1]) {
+    for (let t=join+d*MIN; t<leave; t+=d*MIN) if(!used.has(t)) return t;
+  }
+  throw Error('Every minute already has an action. Extend the meeting or remove an action.');
+}
+function add(type) {
+  try {
+    if ($('actions').children.length>=48) throw Error('Maximum 48 message and audio actions.');
+    const when = defaultActionTime();
+    const isChat = type==='SEND_MESSAGE';
+    const title = isChat ? 'Chat message' : 'Audio playback';
+    const row = document.createElement('div');
+    row.className='action';
+    row.dataset.type=type;
+    row.innerHTML='<div class="actionTitle"><h3></h3><button class="remove" type="button">Remove</button></div><div class="actionBody"><div class="timebox"></div><label class="field"></label></div>';
+    row.querySelector('h3').textContent=title+' (IST)';
+    const box = row.querySelector('.timebox');
+    box.id='action-'+(++serial);
+    buildTime(box,when,title+' '+serial);
+    const label=row.querySelector('.field');
+    label.textContent = isChat ? 'Message' : 'Audio file';
+    const input=document.createElement('input');
+    input.className='payload';
+    input.type=isChat?'text':'file';
+    if (isChat) { input.placeholder='Enter message'; input.maxLength=1000; }
+    else input.accept='.mp3,.wav';
+    label.append(input);
+    row.querySelector('.remove').onclick=()=>{row.remove(); notice('')};
+    $('actions').append(row);
+    notice('');
+  } catch(e) { notice(e.message); }
+}
+$('addMessage').onclick=()=>add('SEND_MESSAGE');
+$('addAudio').onclick=()=>add('PLAY_AUDIO');
+function notice(t,ok=false){$('notice').textContent=t;$('notice').style.color=ok?'#176044':'#952525'}
+async function checkVersion() {
+  try {
+    const res = await fetch('/health',{cache:'no-store'});
+    const result = await res.json();
+    $('build').textContent='Dashboard v5 · '+(result.build==='v5'?'Server v5':'Server version mismatch. Check the deploy.');
+  }catch{$('build').textContent='Dashboard v5 · Server check failed'}
+}
+checkVersion();
+async function api(path,method='GET',body) {
+  const token=$('token').value.trim();
+  if(!token) throw Error('Enter the admin token first.');
+  const r=await fetch(path,{method,cache:'no-store',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+  const data=await r.json();
+  if(!r.ok)throw Error(data.error||'Request failed');
+  return data;
+}
+async function poll() {
+  try {
+    const s=await api('/api/status');
+    $('status').dataset.state=s.status;
+    $('status').textContent=s.status.replaceAll('_',' ').toUpperCase();
+    $('logs').textContent=s.logs.map(x=>new Date(x.at).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',hourCycle:'h23'})+' · '+x.type+' · '+x.message).join('\n')||'No actions yet.';
+    if(timer===null)timer=setInterval(poll,5000);
+  } catch(e) {
+    if(timer!==null){clearInterval(timer);timer=null}
+    $('status').textContent='Disconnected';$('status').dataset.state='disconnected';
+    notice(e.message);
+  }
+}
+$('connect').onclick=()=>{notice('');checkVersion();poll()};
+$('refresh').onclick=poll;
+const readBase64=file=>new Promise((resolve,reject)=>{
+  const reader=new FileReader();
+  reader.onload=()=>resolve(reader.result.split(',')[1]);
+  reader.onerror=()=>reject(Error('Could not read audio file.'));
+  reader.readAsDataURL(file);
+});
+async function makePayload(){
+  if(!$('consent').checked)throw Error('Confirm permission first.');
+  const meetingUrl=$('link').value.trim(), botName=$('name').value.trim();
+  if(!meetingUrl || !botName)throw Error('Enter the meeting link and bot name.');
+  const join=readTime($('join')), leave=readTime($('leave'));
+  const a=Date.parse(join),b=Date.parse(leave);
+  if(b<=a)throw Error('Leave must be later than Join. For an overnight call, choose the next date.');
+  if(b-a>16*60*MIN)throw Error('Maximum meeting length is 16 hours.');
+  const actions=[{type:'JOIN',at:join}];
+  const files={},used=new Set();
+  let total=0,i=0;
+  for(const row of $('actions').children) {
+    i++;
+    const at=readTime(row.querySelector('.timebox'));
+    const t=Date.parse(at);
+    const prefix='Action '+i+' ('+at.slice(11,16)+' IST) ';
+    if(t<=a || t>=b)throw Error(prefix+'must be after Join and before Leave. Check the date too.');
+    if(used.has(t))throw Error(prefix+'uses a minute already taken. Choose a different minute.');
+    used.add(t);
+    const item={type:row.dataset.type,at};
+    const input=row.querySelector('.payload');
+    if(item.type==='SEND_MESSAGE') {
+      item.message=input.value.trim();
+      if(!item.message)throw Error(prefix+'needs a message.');
+    } else {
+      const file=input.files[0];
+      if(!file || !file.size || !/\.(mp3|wav)$/i.test(file.name))throw Error(prefix+'needs a non-empty MP3 or WAV file.');
+      total+=file.size;
+      if(total>8*1024*1024)throw Error('Audio files exceed 8 MB in total.');
+      item.file='clip-'+i+'.'+file.name.split('.').pop().toLowerCase();
+      files[item.file]=await readBase64(file);
+    }
+    actions.push(item);
+  }
+  actions.push({type:'LEAVE',at:leave});
+  actions.sort((x,y)=>Date.parse(x.at)-Date.parse(y.at));
+  return {schedule:{meetingUrl,botName,actions},files};
+}
+$('test').onclick=async()=>{
+  try{
+    if(!$('consent').checked)throw Error('Confirm permission first.');
+    const meetingUrl=$('link').value.trim(),botName=$('name').value.trim();
+    if(!meetingUrl||!botName)throw Error('Enter the meeting link and bot name.');
+    $('test').disabled=true;
+    const testAudio=!!$('actions').querySelector('[data-type="PLAY_AUDIO"]');
+    await api('/api/preflight','POST',{meetingUrl,botName,testAudio});
+    notice('Guest check started. Follow the activity log below.',true);
+    await poll();
+  }catch(e){notice(e.message)}finally{$('test').disabled=false}
+};
+$('submit').onclick=async()=>{
+  try{
+    $('submit').disabled=true;
+    const data=await makePayload();
+    await api('/api/schedule','POST',data);
+    notice('Schedule accepted. Follow the activity log below.',true);
+    await poll();
+  }catch(e){notice(e.message)}finally{$('submit').disabled=false}
+};
 $('cancel').onclick=async()=>{try{await api('/api/cancel','POST');notice('Cancellation requested',true);await poll()}catch(e){notice(e.message)}};
-</script></body></html>
+</script>
+</body>
+</html>

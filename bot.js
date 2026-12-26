@@ -35,152 +35,340 @@ export function mediaControlState(kind, attrs) {
   return states.length&&states.every(x=>x===states[0]) ? states[0] : null;
 }
 
+// Button text may be "Join now" while the accessible name includes the media state.
+export const BUILD = 'v5';
+export const JOIN_LABEL = /^(?:join now|ask to join(?: meeting)?|join meeting|join as guest|join)(?: (?:with|without) (?:your )?(?:microphone|mic|camera|video|audio)(?: (?:&|and|or) (?:your )?(?:microphone|mic|camera|video|audio))?)?(?:\s*\([^)]*\))?$/i;
+export const GUEST_LABEL = /^continue as (?:a )?guest(?:\s*(?:arrow_forward|→))?$/i;
+export const NAME_LABEL = /^(?:enter )?your (?:full )?name(?: to join)?$|^name$/i;
+export const CHECKS = [
+  ['VERIFY', /^(?:please )?(?:sign in to (?:confirm|verify) (?:that )?you[’']?re not a (?:bot|robot)|(?:confirm|verify) (?:that )?you(?:[’']re| are) (?:not a (?:bot|robot)|(?:a )?human)|complete the captcha|i[’']m not a robot)[.!]?$/i],
+  ['ENDED', /^(?:(?:this|the) (?:video )?(?:meeting|call) (?:has )?ended|meeting has ended|this meeting is over|the host ended (?:this |the )?(?:meeting|call)(?: for everyone)?)[.!]?$/i],
+  ['BAD_CODE', /^(?:check your meeting code|(?:the |this )?meeting code (?:is )?(?:invalid|expired|not found|doesn[’']t work)|(?:this )?(?:meeting|call) (?:doesn[’']t exist|wasn[’']t found)|invalid meeting code|couldn[’']t find the meeting you[’']re trying to join)[.!]?$/i],
+  ['DENIED', /^(?:you (?:can[’']t|cannot|are not allowed to|aren[’']t allowed to) join (?:this |the )?(?:video )?(?:meeting|call)|you[’']ve been denied access to this (?:meeting|call)|your request to join (?:was|has been) denied|access denied|no one responded to your request to join|you weren[’']t admitted to this (?:meeting|call))[.!]?$/i],
+  ['LOGIN', /^(?:sign in (?:to|before you can) join (?:this |the )?(?:video )?(?:meeting|call)|you (?:must|need to) sign in to join(?: this (?:meeting|call))?|sign in required)[.!]?$/i],
+  ['BROWSER', /^(?:your browser (?:isn[’']t|is not) supported|this browser (?:doesn[’']t support Meet|can[’']t join (?:this )?video (?:call|meeting))|use a supported browser|browser not supported)[.!]?$/i],
+  ['NETWORK', /^(?:connection lost|unable to connect|something went wrong|couldn[’']t connect|check your network connection|there was a problem joining (?:this |the )?(?:meeting|call))[.!]?$/i]
+];
+const explanations = {
+  VERIFY:'Google requests human verification. Unattended join stopped.',
+  LOGIN:'Google requires sign-in. This version uses guest access.',
+  DENIED:'Meet displayed an explicit refusal to join. Check guest access with the host.',
+  BAD_CODE:'Meet reported a missing, expired or invalid meeting code.',
+  ENDED:'Meet reported that the call ended.',
+  BROWSER:'Meet reports an unsupported browser.',
+  NETWORK:'Meet showed a loading or connection error.',
+  WRONG_PAGE:'Browser left the expected Meet page. No form was submitted.',
+  TIME_LIMIT:'Scheduled leave time reached.',
+  NO_CONTROLS:'No recognized guest controls loaded. Check the last screen flags.',
+  GETTING_READY:'Meet stayed on Getting ready. Check loading and server resources.',
+  SIGN_IN_SCREEN:'Sign-in shown with no guest option.',
+  NO_SUBMIT:'Guest name entered but no enabled join control appeared.',
+  GUEST_STALLED:'Guest option selected but no usable name or join control followed.',
+  ADMISSION:'Join submitted. No admission confirmed before timeout.',
+  MIC:'Could not confirm the microphone control.',
+  CAMERA:'Could not confirm the camera is off.',
+  FAILED_CLICK:'A visible control could not be used. Check the previous step.',
+  NAVIGATION:'Meet did not finish opening in the browser.',
+  CLOSED:'Browser closed unexpectedly. Check Render logs for a restart or memory error.',
+  MEDIA:'Virtual audio or display startup failed. Check the server logs.',
+  START:'Chromium did not start. Check the image and Render resources.',
+  UI:'Unexpected browser UI error. Check the last step.'
+};
+class JoinFailure extends Error {}
+function failure(code,stage){
+  return new JoinFailure('['+BUILD+'/'+code+'] '+explanations[code]+' Step: '+stage+'.');
+}
+export function timeoutCode(s,progress) {
+  if (s.waiting || progress.submitted) return 'ADMISSION';
+  if (s.loading) return 'GETTING_READY';
+  if (s.name || progress.named) return 'NO_SUBMIT';
+  if (s.signin && !s.guest && !s.join) return 'SIGN_IN_SCREEN';
+  if (progress.guest) return 'GUEST_STALLED';
+  return 'NO_CONTROLS';
+}
+// All logs use fixed descriptions only. No meeting text, page dumps or links.
+export function describeScreen(s) {
+  return Object.keys(s).filter(k=>s[k]===true).join(', ') || 'no recognized controls';
+}
+export function nextStep(s,progress,audio) {
+  if(s.inside) return 'admitted';
+  if(s.block) return 'stop';
+  if(s.waiting || progress.submitted) return 'wait';
+  if(!progress.device && (s.device || s.without)) {
+    if(!audio && s.without) return 'without';
+    if(s.device) return 'device';
+  }
+  if(s.name && !s.filled) return 'name';
+  if(s.guest && !s.name && !progress.guest) return 'guest';
+  if(s.join && s.enabled) return 'submit';
+  if(s.name && s.filled && s.continueName && !progress.continued) return 'continueName';
+  return 'wait';
+}
 export class MeetBot {
-  constructor(audioDir,signal) { this.audioDir=audioDir; this.signal=signal; }
-  async visible(locator) { return await locator.first().isVisible().catch(()=>false); }
+  constructor(audioDir,signal,report=()=>{}) {
+    this.audioDir=audioDir;
+    this.signal=signal;
+    this.report=report;
+    this.stage='start';
+    this.admitted=false;
+  }
+  step(stage) {
+    this.stage=stage;
+    this.report('['+BUILD+'] '+stage);
+  }
+  checkTime() {
+    if(this.signal?.aborted)throw Error('Cancelled');
+    if(Date.now()>=this.leaveAt)throw failure('TIME_LIMIT',this.stage);
+  }
+  async visible(locator) {
+    return await locator.first().isVisible().catch(()=>false);
+  }
+  button(pattern) {
+    return this.page.getByRole('button',{name:pattern}).filter({visible:true}).first();
+  }
   async mediaButtons(kind) {
-    const re=kind==='microphone'?/microphone|\bmic\b/i:/camera|\bvideo\b/i;
-    const list=this.page.getByRole('button',{name:re}).or(this.page.locator('button[data-tooltip],[role="button"][data-tooltip],button[data-is-muted],[role="button"][data-is-muted],button[data-tooltip-text],[role="button"][data-tooltip-text]'));
+    const names=kind==='microphone'?/microphone|\bmic\b/i:/camera|\bvideo\b/i;
+    const nodes=this.page.getByRole('button',{name:names})
+      .or(this.page.locator('button[data-tooltip], [role="button"][data-tooltip], button[data-is-muted], [role="button"][data-is-muted], button[data-tooltip-text], [role="button"][data-tooltip-text]'))
+      .filter({visible:true});
+    const items=await nodes.evaluateAll(els=>els.map(el=>({
+      label:el.getAttribute('aria-label'), tooltip:el.getAttribute('data-tooltip'),
+      tooltipText:el.getAttribute('data-tooltip-text'),title:el.getAttribute('title'),
+      muted:el.getAttribute('data-is-muted')
+    })));
     const matches=[];
-    const n=Math.min(await list.count(),100);
-    for(let i=0;i<n;i++){
-      const button=list.nth(i);
-      if(!await button.isVisible().catch(()=>false))continue;
-      const attrs=await button.evaluate(el=>({label:el.getAttribute('aria-label'),tooltip:el.getAttribute('data-tooltip'),tooltipText:el.getAttribute('data-tooltip-text'),title:el.getAttribute('title'),muted:el.getAttribute('data-is-muted')})).catch(()=>null);
-      if(!attrs)continue;
+    items.forEach((attrs,i)=>{
+      const label=[attrs.label,attrs.tooltip,attrs.tooltipText,attrs.title].filter(Boolean).join(' ');
+      // A join button can itself mention both microphone and camera.
+      if(/^(?:join|ask to join|other ways|use |continue |select |switch |more options)|settings|device menu/i.test(label))return;
+      if(!names.test(label))return;
       const state=mediaControlState(kind,attrs);
-      if(state!==null) matches.push({button,state});
-    }
+      if(state!==null)matches.push({button:nodes.nth(i),state});
+    });
     return matches;
   }
-  async noCamera(){
-    return await this.page.evaluate(async()=>{
-      try{return !(await navigator.mediaDevices.enumerateDevices()).some(d=>d.kind==='videoinput')}catch{return false}
-    }).catch(()=>false);
+  async devices() {
+    return this.page.evaluate(async()=>{
+      try {
+        const devices=await navigator.mediaDevices.enumerateDevices();
+        return {mic:devices.some(d=>d.kind==='audioinput'),camera:devices.some(d=>d.kind==='videoinput')};
+      }catch{return {mic:null,camera:null}}
+    }).catch(()=>({mic:null,camera:null}));
   }
   async toggle(kind,on) {
-    const deadline=Date.now()+10000;
+    const deadline=Math.min(Date.now()+8000,this.leaveAt||Infinity);
     let clicked=false;
     while(Date.now()<deadline){
-      if(this.signal?.aborted)throw Error('Cancelled');
-      const matches=await this.mediaButtons(kind);
-      if(matches.length===1){
-        if(matches[0].state===on)return;
-        if(!clicked&&await matches[0].button.isEnabled().catch(()=>false)){
-          await matches[0].button.click({timeout:5000});
+      this.checkTime();
+      const controls=await this.mediaButtons(kind);
+      if(controls.length===1) {
+        const {button,state}=controls[0];
+        if(state===on)return;
+        if(!clicked && await button.isEnabled().catch(()=>false)){
+          // Never send a shortcut or force a click when media state is unclear.
+          await button.click({timeout:3000});
           clicked=true;
         }
-      }else if(kind==='camera'&&!on&&matches.length===0&&await this.noCamera())return;
-      await this.page.waitForTimeout(300);
+      } else if(!controls.length && !on) {
+        if(kind==='camera' && this.cameraDenied) return;
+        if(kind==='microphone' && !this.audio) return;
+      }
+      await this.page.waitForTimeout(250);
     }
-    throw Error('Cannot confirm '+kind+' '+(on?'on':'off')+'; '+(await this.prejoinStatus()));
+    throw failure(kind==='camera'?'CAMERA':'MIC',this.stage);
   }
-  guestButton(){
-    return this.page.getByRole('button',{name:/^continue as guest$/i});
+  async muteVisible() {
+    for(const kind of ['microphone','camera']){
+      const controls=await this.mediaButtons(kind);
+      if(controls.length===1 && controls[0].state) {
+        await this.toggle(kind,false);
+      }
+    }
   }
-  deviceChoice(){
-    return this.page.getByRole('button',{name:/^use microphone and camera$/i});
+  async gate(mute) {
+    await cmd('pactl',['set-source-mute','meet_mic',mute?'1':'0'],4000,this.runtime.env);
   }
-  nameField(){
-    const named=this.page.getByRole('textbox',{name:/your name|enter your name|^name$/i}).or(this.page.locator('input[placeholder*="your name" i],input[aria-label*="your name" i]'));
-    const dialog=this.page.getByRole('dialog').filter({hasText:/enter your name to join/i});
-    return named.or(dialog.getByRole('textbox')).first();
+  locators() {
+    const p=this.page;
+    const live=loc=>loc.filter({visible:true}).first();
+    const control=(pattern)=>live(p.getByRole('button',{name:pattern}).or(p.getByRole('link',{name:pattern})));
+    const visibleTextButton=(pattern)=>p.locator('button,[role="button"]').filter({has:p.getByText(pattern)});
+    const dialog=p.getByRole('dialog').filter({hasText:/enter your name to join/i});
+    const guest=live(control(GUEST_LABEL).or(visibleTextButton(/^continue as (?:a )?guest$/i)));
+    const name=live(p.getByRole('textbox',{name:NAME_LABEL})
+      .or(p.locator('input[id="jd.anon_name"], input[placeholder*="your name" i], input[aria-label*="your name" i]'))
+      .or(dialog.getByRole('textbox')));
+    return {
+      inside:this.button(/^leave (?:call|meeting)\b/i),
+      loading:live(p.getByText(/^getting ready(?:…|\.{3})?/i)),
+      device:this.button(/^use (?:your )?(?:microphone|mic) (?:and|&) camera$/i),
+      without:control(/^continue without (?:your )?(?:microphone|mic) (?:and|&) camera$/i),
+      guest, name,
+      join:live(this.button(JOIN_LABEL).or(visibleTextButton(/^(?:join now|ask to join)$/i))),
+      continueName:live(dialog.getByRole('button',{name:/^continue(?: as (?:a )?guest)?$/i})),
+      signin:control(/^(?:sign in(?: with Google)?|log in)$/i),
+      waiting:live(p.getByText(/^(?:asking to join|waiting for (?:the host|someone)|you[’']ll join (?:the call|the meeting) when someone lets you in|someone (?:in the call )?will let you in)/i)),
+      verify:live(p.locator('iframe[title*="recaptcha challenge" i], iframe[title*="hcaptcha challenge" i], iframe[title="reCAPTCHA" i][width="304"]')),
+      checks:CHECKS.map(([code,pattern])=>[code,live(p.getByText(pattern))])
+    };
   }
-  joinControl(){
-    const standard=this.page.getByRole('button',{name:/^(join now|ask to join|join meeting|ask to join meeting|join as guest|join)(?:\s*\([^)]*\))?$/i});
-    const guestDialog=this.page.getByRole('dialog').filter({hasText:/enter your name to join/i});
-    return standard.or(guestDialog.getByRole('button',{name:/^continue(?: as guest)?$/i})).first();
+  async readScreen(c,botName) {
+    const current=new URL(this.page.url());
+    if(current.hostname==='accounts.google.com')return {block:'LOGIN'};
+    if(current.origin!=='https://meet.google.com')return {block:'WRONG_PAGE'};
+    if(await this.visible(c.inside))return {inside:true};
+    const keys=['loading','device','without','guest','name','join','continueName','signin','waiting'];
+    const values=await Promise.all(keys.map(k=>this.visible(c[k])));
+    const s=Object.fromEntries(keys.map((k,i)=>[k,values[i]]));
+    const blocks=await Promise.all(c.checks.map(async ([code,loc])=>await this.visible(loc)?code:null));
+    if(await this.visible(c.verify))s.block='VERIFY';
+    else s.block=blocks.find(code=>code && !(code==='LOGIN'&&(s.guest||s.name||s.join)));
+    if(s.name)s.filled=(await c.name.inputValue({timeout:1000}).catch(()=>null))===botName;
+    if(s.join)s.enabled=await c.join.isEnabled({timeout:1000}).catch(()=>false);
+    if(s.continueName)s.continueName=await c.continueName.isEnabled({timeout:1000}).catch(()=>false);
+    return s;
   }
-  async verificationRequired(){
-    // Stop on an actual verification prompt; never interact with a CAPTCHA.
-    return await this.visible(this.page.getByText(/^(verify (that )?you('re| are) (a )?human|verify (that )?you('re| are) not a robot|confirm (that )?you('re| are) not a bot|complete the captcha)$/i))
-      || await this.visible(this.page.locator('iframe[title*="challenge" i],iframe[title*="reCAPTCHA" i],iframe[title*="hCaptcha" i]'));
-  }
-  async prejoinStatus(){
-    if(!this.page)return 'no browser page';
-    // Only report predefined flags; do not collect page text, participant data, or meeting link.
-    const host=await this.page.evaluate(()=>location.hostname).catch(()=> 'unknown');
-    if(host==='accounts.google.com')return 'Google account login required';
-    if(this.admitted)return 'meeting admitted; '+(await this.mediaButtons('microphone')).length+' identifiable microphone controls; '+(await this.mediaButtons('camera')).length+' identifiable camera controls';
-    if(await this.verificationRequired())return 'Human verification required; unattended join stopped';
-    const guest=await this.visible(this.guestButton());
-    const deviceChoice=await this.visible(this.deviceChoice());
-    const name=await this.visible(this.nameField());
-    const join=await this.visible(this.joinControl());
-    const signIn=await this.visible(this.page.getByRole('button',{name:/^sign in(?: with Google)?$|^log in$/i}).or(this.page.getByRole('link',{name:/^sign in(?: with Google)?$|^log in$/i})));
-    const permission=await this.visible(this.page.getByText(/allow access to (?:your )?(?:camera|microphone)|use your camera and microphone|allow (?:your )?microphone/i));
-    const restricted=await this.visible(this.page.getByText(/^(?:you can[’']?t join (?:this |the )?(?:meeting|call)|you cannot join (?:this |the )?(?:meeting|call)|you are not allowed to join(?: this meeting)?|(?:this )?meeting has ended|(?:the )?meeting code (?:is )?invalid)[.!]?$/i));
-    const devices=await this.page.evaluate(async()=>{
-      try{const d=await navigator.mediaDevices.enumerateDevices();return d.some(x=>x.kind==='audioinput')?'mic detected':'no mic detected'}catch{return 'devices unverified'}
-    }).catch(()=> 'devices unverified');
-    if(restricted&&!guest&&!deviceChoice&&!name&&!join)return 'Meet access denied or meeting unavailable';
-    return 'join button '+(join?'visible':'absent')+'; guest button '+(guest?'visible':'absent')+'; name field '+(name?'visible':'absent')+'; '+(deviceChoice?'device-choice popup; ':'')+(signIn?'sign-in prompt; ':'')+(permission?'device permission prompt; ':'')+devices;
-  }
-  async join(schedule) {
-    const {chromium}=await import('playwright');
-    const headless=process.env.HEADLESS==='1';
-    this.runtime=await startMedia({headless,signal:this.signal});
-    if(this.signal?.aborted) throw Error('Cancelled');
-    this.browser=await chromium.launch({headless,env:this.runtime.env,timeout:45000,args:['--disable-dev-shm-usage','--lang=en-US']});
-    if(this.signal?.aborted) throw Error('Cancelled');
-    this.context=await this.browser.newContext({permissions:['microphone','camera'],locale:'en-US'});
-    this.page=await this.context.newPage();
-    await this.page.goto(schedule.meetingUrl,{waitUntil:'domcontentloaded',timeout:45000});
-    const leave=this.page.getByRole('button',{name:/leave call|leave meeting/i}).first();
-    const deadline=Math.min(Date.now()+90000,schedule.actions.at(-1).at);
-    let joinReady=false;
-    let deviceClicked=false;
-    let guestClicked=false;
+  async driveGuestJoin(schedule,preview=false) {
+    const c=this.locators();
+    const progress={};
+    let deadline=Math.min(this.leaveAt,Date.now()+90000);
+    let previous='',screen={},changes=0;
+    const actions={device:'Device choice: microphone',without:'Device choice: no media',
+      guest:'Continue as guest',name:'Enter guest name',continueName:'Confirm guest name',submit:'Submit join'};
     while(Date.now()<deadline) {
-      if(this.signal?.aborted) throw Error('Cancelled');
-      if(await this.page.evaluate(()=>location.hostname==='accounts.google.com').catch(()=>false))throw Error('Google account login required; this bot only supports permitted guest access');
-      if(await this.verificationRequired())throw Error('Human verification required; unattended join stopped');
-      const device=this.deviceChoice().first();
-      if(!deviceClicked && await this.visible(device)){
-        if(!await this.noCamera())throw Error('Camera device present; cannot safely choose microphone and camera');
-        await device.click({timeout:5000});
-        deviceClicked=true;
-        await this.page.waitForTimeout(500);
+      this.checkTime();
+      if(this.page.isClosed())throw failure('CLOSED',this.stage);
+      screen=await this.readScreen(c,schedule.botName);
+      const decision=nextStep(screen,progress,this.audio);
+      if(decision==='stop')throw failure(screen.block,this.stage);
+      if(decision==='admitted') {
+        if(preview)throw new JoinFailure('[v5/TEST] Unexpected active call. Closing browser.');
+        this.admitted=true;
+        this.step('Admission confirmed');
+        await this.muteVisible();
+        return;
+      }
+      const flags=describeScreen(screen);
+      if(previous!==flags && changes<12) {
+        this.report('['+BUILD+'] Pre-join: '+flags);
+        previous=flags;
+        changes++;
+      }
+      if(decision==='wait'){
+        await this.page.waitForTimeout(650);
         continue;
       }
-      const guest=this.guestButton().first();
-      if(!guestClicked && await this.visible(guest)){
-        // Turn off any active media control before opening the name dialog.
-        for(const kind of ['microphone','camera']){
-          const controls=await this.mediaButtons(kind);
-          if(controls.length===1&&controls[0].state===true)await this.toggle(kind,false);
+      if(preview && (decision==='submit'||decision==='continueName')) {
+        if(decision==='continueName')throw new JoinFailure('[v5/EXTRA_STEP] A further confirmation is required. Test stopped before submission.');
+        // Recheck actionability without clicking or dispatching a submit.
+        await c.join.click({trial:true,timeout:4000});
+        this.step('READY: enabled Join control found. Test finished without clicking Join.');
+        return;
+      }
+      this.step(actions[decision]);
+      try {
+        this.checkTime();
+        if(decision==='name'){
+          const limit=Number(await c.name.getAttribute('maxlength',{timeout:1200}));
+          if(limit>0 && schedule.botName.length>limit)throw new JoinFailure('['+BUILD+'/NAME] Guest name exceeds '+limit+' characters.');
+          await c.name.fill(schedule.botName,{timeout:4000});
+          progress.named=true;
+        } else {
+          if(decision==='guest'||decision==='submit'||decision==='continueName'){
+            await this.muteVisible();
+            this.checkTime();
+          }
+          // Stop rather than submit an ambiguous or blocked form.
+          if(await this.visible(c.verify))throw failure('VERIFY',this.stage);
+          if(new URL(this.page.url()).origin!=='https://meet.google.com')throw failure('WRONG_PAGE',this.stage);
+          if(decision==='submit'&&screen.name&&(await c.name.inputValue({timeout:1500}))!==schedule.botName)continue;
+          const target=decision==='submit'?c.join:c[decision];
+          await target.click({timeout:5000});
+          if(decision==='submit'){
+            progress.submitted=true;
+            deadline=Math.min(this.leaveAt,Date.now()+90000);
+            this.step('Waiting for admission');
+          } else if(decision==='guest')progress.guest=true;
+          else if(decision==='continueName')progress.continued=true;
+          else progress.device=true;
         }
-        await guest.click({timeout:5000});
-        guestClicked=true;
-        await this.page.waitForTimeout(500);
-        continue;
+      } catch(e) {
+        if(e instanceof JoinFailure || this.signal?.aborted)throw e;
+        throw failure('FAILED_CLICK',this.stage);
       }
-      const nameBox=this.nameField();
-      if(await this.visible(nameBox)) await nameBox.fill(schedule.botName);
-      const joinButton=this.joinControl();
-      if(await this.visible(joinButton)&&await joinButton.isEnabled().catch(()=>false)){
-        joinReady=true;
-        break;
+      await this.page.waitForTimeout(350);
+    }
+    this.checkTime();
+    this.report('['+BUILD+'] Last screen: '+describeScreen(screen));
+    if(!progress.submitted && !screen.waiting && !this.admitted) {
+      // Only counts, never page text, screenshots, guest names or meeting content.
+      const counts=await this.page.evaluate(()=>{
+        const count=selector=>[...document.querySelectorAll(selector)].filter(el=>el.getClientRects().length>0).length;
+        const lang=(document.documentElement.lang||'').split('-')[0];
+        return [document.readyState,/^[a-z]{2,3}$/i.test(lang)?lang:'unknown',count('button,[role="button"]'),count('input:not([type="hidden"]),[role="textbox"]'),count('iframe')];
+      }).catch(()=>null);
+      if(counts)this.report('['+BUILD+'] Page '+counts[0]+' | locale '+counts[1]+' | buttons '+counts[2]+' | inputs '+counts[3]+' | frames '+counts[4]);
+    }
+    throw failure(timeoutCode(screen,progress),this.stage);
+  }
+  async join(schedule,{preview=false,testAudio=false}={}) {
+    this.leaveAt=schedule.actions.at(-1).at;
+    this.audio=(preview && testAudio) || schedule.actions.some(a=>a.type==='PLAY_AUDIO');
+    const headless=process.env.HEADLESS==='1';
+    let phase='MEDIA';
+    try{
+      this.step('Starting virtual audio and display');
+      this.runtime=await startMedia({headless,signal:this.signal});
+      this.checkTime();
+      // Local audio is muted independently of the Meet interface until playback.
+      await this.gate(true);
+      phase='START';
+      const {chromium}=await import('playwright');
+      this.step('Starting Chromium');
+      const env={...this.runtime.env};
+      delete env.ADMIN_TOKEN;
+      this.browser=await chromium.launch({headless,env,timeout:45000,
+        args:['--disable-dev-shm-usage','--lang=en-US']});
+      this.checkTime();
+      this.context=await this.browser.newContext({locale:'en-US',timezoneId:'Asia/Kolkata'});
+      // Allow only the virtual mic, only on Meet, only on schedules with clips.
+      await this.context.grantPermissions(this.audio?['microphone']:[],{origin:'https://meet.google.com'});
+      this.page=await this.context.newPage();
+      this.page.setDefaultTimeout(5000);
+      phase='NAVIGATION';
+      this.step('Opening Meet');
+      let scriptFailures=0;
+      const countFailure=r=>{if(r.resourceType()==='script')scriptFailures++};
+      this.page.on('requestfailed',countFailure);
+      const response=await this.page.goto(schedule.meetingUrl,{waitUntil:'domcontentloaded',timeout:45000});
+      this.checkTime();
+      const status=response?.status();
+      if(status>=400)throw new JoinFailure('['+BUILD+'/HTTP] Meet returned HTTP '+status+' before the guest screen.');
+      if(new URL(this.page.url()).hostname==='accounts.google.com')throw failure('LOGIN',this.stage);
+      phase='UI';
+      this.cameraDenied=await this.page.evaluate(async()=>{
+        try{return (await navigator.permissions.query({name:'camera'})).state==='denied'}catch{return false}
+      }).catch(()=>false);
+      const devices=await this.devices();
+      this.report('['+BUILD+'] HTTP '+(status||'unknown')+' | microphone '+(this.audio?(devices.mic===true?'detected':devices.mic===false?'not detected':'unknown'):'disabled for chat only')+' | camera '+(this.cameraDenied?'denied':'not granted'));
+      if(!this.cameraDenied && devices.camera!==false)throw failure('CAMERA',this.stage);
+      this.step('Checking guest screen');
+      try{await this.driveGuestJoin(schedule,preview)}
+      finally {
+        this.page.off('requestfailed',countFailure);
+        if(scriptFailures&&!this.admitted)this.report('['+BUILD+'] Failed script requests: '+scriptFailures);
       }
-      await this.page.waitForTimeout(500);
+    }catch(e){
+      if(this.signal?.aborted)throw Error('Cancelled');
+      if(e instanceof JoinFailure)throw e;
+      if(this.page?.isClosed() || (this.browser && !this.browser.isConnected()))phase='CLOSED';
+      if(phase==='MEDIA'||phase==='START')console.error('['+BUILD+'] Startup failure',phase,String(e.message).split('\n')[0].slice(0,160));
+      throw failure(phase,this.stage);
     }
-    if(!joinReady)throw Error('Meet pre-join screen not ready; '+await this.prejoinStatus());
-    await this.toggle('microphone',false);
-    await this.toggle('camera',false);
-    if(await this.verificationRequired())throw Error('Human verification required; unattended join stopped');
-    await this.joinControl().click({timeout:5000});
-    // The organizer may have to admit the bot. No bypass is attempted.
-    const admissionEnd=Math.min(Date.now()+90000,schedule.actions.at(-1).at);
-    while(Date.now()<admissionEnd) {
-      if(this.signal?.aborted) throw Error('Cancelled');
-      if(await this.visible(leave)) { this.admitted=true; await this.toggle('microphone',false); await this.toggle('camera',false); return; }
-      if(await this.verificationRequired())throw Error('Human verification required; unattended join stopped');
-      await this.page.waitForTimeout(500);
-    }
-    throw Error('Not admitted before timeout; check meeting access or login requirements');
   }
   async ensureJoined() {
-    if(!this.page || !await this.visible(this.page.getByRole('button',{name:/leave call|leave meeting/i}))) throw Error('Meeting session is not active');
+    this.checkTime();
+    if(!this.page || !await this.visible(this.button(/^leave (?:call|meeting)\b/i))) throw Error('Meeting session is not active');
   }
   async send(message) {
     await this.ensureJoined();
@@ -190,8 +378,10 @@ export class MeetBot {
     }
     await input.waitFor({state:'visible',timeout:5000});
     // Restrict to a visible editor in the chat panel; if ambiguous, fail instead of sending twice.
+    this.checkTime();
     await input.fill(message);
     const send=this.page.getByRole('button',{name:/^send( message)?$/i}).first();
+    this.checkTime();
     await send.click({timeout:5000});
   }
   async play(file,seconds) {
@@ -201,9 +391,23 @@ export class MeetBot {
     const wav=join(dir,'play.wav');
     try {
       await cmd('ffmpeg',['-nostdin','-v','error','-protocol_whitelist','file,pipe','-i',join(this.audioDir,file),'-vn','-t',String(seconds),'-ac','1','-ar','48000',wav],30000);
-      await this.toggle('microphone',true);
-      try { await cmd('paplay',['--device=meet_feed',wav],Math.ceil(seconds*1000)+3000,this.runtime.env); }
-      finally { await this.toggle('microphone',false).catch(async()=>{await this.close();throw Error('Mute failed; browser closed for safety')}); }
+      this.checkTime();
+      try {
+        await this.toggle('microphone',true);
+        this.checkTime();
+        await this.gate(false);
+        const remaining=Math.min(Math.ceil(seconds*1000)+3000,this.leaveAt-Date.now());
+        if(remaining<1)throw Error('Leave time reached');
+        await cmd('paplay',['--device=meet_feed',wav],remaining,this.runtime.env);
+      } finally {
+        try {
+          await this.gate(true);
+          if(Date.now()<this.leaveAt)await this.toggle('microphone',false);
+        } catch {
+          await this.close();
+          throw Error('Mute failed. Browser closed for safety.');
+        }
+      }
     } finally { await rm(dir,{recursive:true,force:true}); }
   }
   async leave(){
